@@ -2,16 +2,16 @@
 
 /* 每个阶段通过 CPU 结构体中的暂存值传递数据。请补全以下六个阶段。 */
 void fetch(CPU *cpu)
-/* TODO: 校验指令和寄存器编码，处理 halt，读取寄存器字节和立即数，计算并更新 valP。*/
+/* TODO: 校验指令和寄存器编码，处理 halt，读寄存器字节和立即数并写入相应位置，计算并更新 valP。*/
 {
-    uint64_t byte0 = read_mem(cpu, cpu->pc, 1);
+    uint64_t byte0 = read_mem(cpu, cpu->pc, 1);    //置ADR
     if (cpu->stat != AOK) return;
 
     cpu->icode = (int)(byte0 >> 4);
     cpu->ifun = (int)(byte0 & 15);
 
     if (cpu->icode > I_POPQ) {
-        cpu->stat = INS;
+        cpu->stat = INS;      //非法指令
         return;
     }
 
@@ -24,7 +24,7 @@ void fetch(CPU *cpu)
     int need_reg = cpu->icode == I_RRMOVQ || cpu->icode == I_IRMOVQ ||
                    cpu->icode == I_RMMOVQ || cpu->icode == I_MRMOVQ ||
                    cpu->icode == I_ALU || cpu->icode == I_PUSHQ ||
-                   cpu->icode == I_POPQ;
+                   cpu->icode == I_POPQ;    //指令长度，cmovXX
 
     int need_valC = cpu->icode == I_IRMOVQ || cpu->icode == I_RMMOVQ ||
                     cpu->icode == I_MRMOVQ || cpu->icode == I_JMP ||
@@ -54,15 +54,15 @@ void fetch(CPU *cpu)
 
 void decode(CPU *cpu)
 {
-    /* TODO: 根据指令选择源寄存器，将读取的值写入 valA 和 valB。
+    /* TODO: 译码。根据指令选择**要读的**源寄存器，将读取的值写入 valA 和 valB。
        栈操作隐式使用 RSP，RNONE 对应的值为 0。 */
 
     int srcA = RNONE;
     int srcB = RNONE;
 
     /* srcA */
-    switch (cpu->icode) {
-    case I_RRMOVQ:               /* 因为comvXX的icode和RRMOVQ一样也是2，所以这种情况含 cmovXX */
+    switch (cpu->icode) {    //多路选择器
+    case I_RRMOVQ:    //cmovXX
     case I_RMMOVQ:
     case I_ALU:
     case I_PUSHQ:
@@ -100,14 +100,14 @@ void decode(CPU *cpu)
 
 void execute(CPU *cpu)
 {
-    /* TODO: 选择 ALU 操作数并计算 valE。OPq 更新 ZF、SF、OF。
+    /* TODO: 执行。根据valABC，选择 ALU 操作数并计算 valE。OPq 更新 ZF、SF、OF。
        条件传送和跳转使用 check_cond 计算 cnd。使用无符号运算实现 64 位回绕。 */
 
     cpu->valE = 0;
     cpu->cnd = 0;
 
     uint64_t aluA = 0;
-    uint64_t aluB = 0;
+    uint64_t aluB = 0;    //阶段内部的局部变量
 
     /* aluA */
     switch (cpu->icode) {
@@ -153,24 +153,24 @@ void execute(CPU *cpu)
         case 0:  r = aluB + aluA; break;   /* addq */
         case 1:  r = aluB - aluA; break;   /* subq rA,rB 算的是 rB - rA */
         case 2:  r = aluB & aluA; break;   /* andq */
-        default: r = aluB ^ aluA; break;   /* xorq（ifun == 3） */
+        default: r = aluB ^ aluA; break;   /* xorq异或（ifun == 3） */
         }
         cpu->valE = r;
 
-        cpu->zf = (r == 0);
+        cpu->zf = (r == 0);    //条件码
         cpu->sf = (int)((r >> 63) & 1);
 
-        /* 溢出用位运算判，避免写出有符号溢出（在 C 里是未定义行为）：
-           addq 溢出 <=> 两个加数同号、且结果与它们异号
+        /* addq 溢出 <=> 两个加数同号、且结果与它们异号
            subq 溢出 <=> 减数与被减数异号、且结果与被减数异号 */
-        if (cpu->ifun == 0)
+        // of
+        if (cpu->ifun == 0)    //addq
             cpu->of = (int)(((aluA ^ r) & (aluB ^ r)) >> 63);
-        else if (cpu->ifun == 1)
+        else if (cpu->ifun == 1)    //subq
             cpu->of = (int)(((aluB ^ aluA) & (aluB ^ r)) >> 63);
         else
-            cpu->of = 0;                   /* andq / xorq 永远不溢出 */
+            cpu->of = 0;
     } else {
-        /* 其余指令：只是算一个地址或新栈指针 */
+        /* 其余指令 地址或新栈指针 */
         cpu->valE = aluB + aluA;
     }
 
@@ -182,24 +182,23 @@ void execute(CPU *cpu)
 
 void memory_stage(CPU *cpu)
 {
-    /* TODO: 根据指令访问内存。pushq 写入 valA，call 写入 valP。
+    /* TODO: 访存。根据指令访问内存。pushq 写入 valA，call 写入 valP。
        读取操作将结果写入 valM，使用 read_mem 和 write_mem 检查地址。 */
     cpu->valM = 0;
 
     switch (cpu->icode) {
     case I_RMMOVQ:
     case I_PUSHQ:
-        /* 写到 valE ，写的数据是 valA */
+        /* valA 写到 valE */
         write_mem(cpu, cpu->valE, 8, cpu->valA);
         break;
 
     case I_CALL:
-        /* 把返回地址 valP 压栈；写地址是 rsp-8 */
+        /* 返回地址 valP 写到 rsp-8 */
         write_mem(cpu, cpu->valE, 8, cpu->valP);
         break;
 
     case I_MRMOVQ:
-        /* 基址 + 偏移 = valE */
         cpu->valM = read_mem(cpu, cpu->valE, 8);
         break;
 
@@ -222,7 +221,7 @@ void write_back(CPU *cpu)
        若两者均为 RSP，valM 应覆盖 valE。 */
 
     int dstE = RNONE;
-    int dstM = RNONE;
+    int dstM = RNONE;    //写的位置
 
     switch (cpu->icode) {
     case I_RRMOVQ:
@@ -246,8 +245,8 @@ void write_back(CPU *cpu)
         dstM = cpu->rA;
 
     /* 先写 valE 再写 valM：
-       popq %rsp 时两者都是 rsp，后写的 valM 会自然覆盖掉 rsp+8，
-       这正是规范要求的行为，不需要额外写 if。 */
+       popq %rsp 时两者都是 rsp，后写的 valM 会自然覆盖掉 rsp+8，这样就不用if判断rA是不是rsp了。
+       规范要求valM 应覆盖 valE */
     if (dstE != RNONE) cpu->reg[dstE] = cpu->valE;
     if (dstM != RNONE) cpu->reg[dstM] = cpu->valM;
 }
@@ -258,16 +257,16 @@ void update_pc(CPU *cpu)
     /* TODO: 按 call、条件跳转、ret 或顺序执行选择下一条指令的地址。 */
     switch (cpu->icode) {
     case I_CALL:
-        cpu->pc = cpu->valC;                       /* 跳到函数入口 */
+        cpu->pc = cpu->valC;    // 函数入口
         break;
     case I_JMP:
-        cpu->pc = cpu->cnd ? cpu->valC : cpu->valP; /* 条件成立才跳 */
+        cpu->pc = cpu->cnd ? cpu->valC : cpu->valP;
         break;
     case I_RET:
-        cpu->pc = cpu->valM;                       /* 弹回返回地址 */
+        cpu->pc = cpu->valM;    // 弹回返回地址
         break;
     default:
-        cpu->pc = cpu->valP;                       /* 顺序执行 */
+        cpu->pc = cpu->valP;    // 顺序执行
         break;
     }
 }
